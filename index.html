@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Game Đỏ Đen 3D (Three.js)</title>
+  <style>
+    html,body{height:100%;margin:0;font-family:Arial,Helvetica,sans-serif;background:#111;color:#eee}
+    #app{display:grid;grid-template-columns:1fr 320px;height:100vh}
+    #canvas-wrap{position:relative;background:#0b0b0b}
+    canvas{display:block}
+    #ui{padding:18px;background:#0f0f11;border-left:1px solid #222}
+    h1{font-size:18px;margin:0 0 12px}
+    .panel{margin-bottom:12px}
+    label{display:block;margin-bottom:6px;font-size:13px}
+    input[type=number]{width:100%;padding:8px;border-radius:6px;border:1px solid #222;background:#0b0b0b;color:#eee}
+    button{width:100%;padding:10px;border-radius:8px;border:none;background:#1f8bff;color:white;font-weight:600;cursor:pointer}
+    button:disabled{opacity:0.5;cursor:not-allowed}
+    .balance{font-size:20px;margin-bottom:8px}
+    .history{height:120px;overflow:auto;background:#070707;padding:8px;border-radius:6px;border:1px solid #222}
+    .chip-row{display:flex;gap:8px}
+    .chip{flex:1;padding:8px;border-radius:6px;background:#161616;border:1px solid #222;text-align:center;cursor:pointer}
+    .chip.selected{outline:2px solid #ffd700}
+    .result{font-size:18px;margin-top:8px}
+    .legend{display:flex;gap:8px;margin-top:8px}
+    .legend div{padding:4px 8px;border-radius:4px}
+    .legend .red{background:#8b0000;color:white}
+    .legend .black{background:#111;color:#ddd}
+    footer{position:absolute;left:10px;bottom:10px;color:#666;font-size:12px}
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="canvas-wrap"></div>
+    <div id="ui">
+      <h1>Game Đỏ Đen 3D</h1>
+      <div class="panel">
+        <div class="balance">Số dư: <span id="balance">1000</span> ₫</div>
+        <label>Chọn cược</label>
+        <div class="chip-row" id="chips">
+          <div class="chip" data-value="10">10</div>
+          <div class="chip" data-value="50">50</div>
+          <div class="chip" data-value="100">100</div>
+          <div class="chip" data-value="500">500</div>
+        </div>
+        <div style="margin-top:8px">
+          <label>Số tiền cược (hoặc bấm chip)</label>
+          <input id="bet-input" type="number" min="1" value="100" />
+        </div>
+      </div>
+
+      <div class="panel">
+        <label>Chọn màu cược</label>
+        <div style="display:flex;gap:8px">
+          <button id="bet-red">Cược Đỏ</button>
+          <button id="bet-black">Cược Đen</button>
+        </div>
+        <div class="result" id="last-result"></div>
+      </div>
+
+      <div class="panel">
+        <label>Lịch sử kết quả (gần nhất trên cùng)</label>
+        <div class="history" id="history"></div>
+      </div>
+
+      <div class="panel">
+        <label>Thông tin</label>
+        <div class="legend"><div class="red">Đỏ = thắng gấp 2</div><div class="black">Đen = thắng gấp 2</div></div>
+      </div>
+
+      <footer>Lưu: lưu file .html và mở bằng trình duyệt (Chrome/Edge). Built with Three.js.</footer>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.158.0/build/three.module.js';
+    import { OrbitControls } from 'https://unpkg.com/three@0.158.0/examples/jsm/controls/OrbitControls.js';
+
+    // --- Scene setup ---
+    const container = document.getElementById('canvas-wrap');
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 1000);
+    camera.position.set(0, 6, 8);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setPixelRatio(window.devicePixelRatio ? window.devicePixelRatio : 1);
+    container.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enablePan = false;
+    controls.minDistance = 4; controls.maxDistance = 20; controls.maxPolarAngle = Math.PI / 2.2;
+
+    // lights
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x222222, 0.6); scene.add(hemi);
+    const dir = new THREE.DirectionalLight(0xffffff, 0.8); dir.position.set(5,10,2); scene.add(dir);
+
+    // floor
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(50,50),
+      new THREE.MeshStandardMaterial({color:0x050505,metalness:0.1,roughness:0.9})
+    ); floor.rotation.x = -Math.PI/2; floor.position.y = -1.6; scene.add(floor);
+
+    // --- Wheel ---
+    const segments = 12; // even -> alternating red/black
+    const wheelRadius = 3.0;
+    const wheelThickness = 0.6;
+
+    const wheelGroup = new THREE.Group();
+
+    // wheel base (cylinder)
+    const cyl = new THREE.Mesh(
+      new THREE.CylinderGeometry(wheelRadius + 0.15, wheelRadius + 0.15, wheelThickness, 64),
+      new THREE.MeshStandardMaterial({color:0x222222,metalness:0.6,roughness:0.4})
+    );
+    cyl.rotation.x = Math.PI/2; wheelGroup.add(cyl);
+
+    // create segments as thin extruded boxes arranged around
+    for(let i=0;i<segments;i++){
+      const angle = i * (Math.PI*2/segments);
+      const arc = new THREE.Shape();
+      // draw segment shape roughly by wedge-like extruded box
+      const segGeom = new THREE.CylinderGeometry(wheelRadius*0.3, wheelRadius*0.95, wheelThickness+0.01, 6,1,true, angle, (Math.PI*2/segments));
+      const color = (i%2===0) ? 0x8b0000 : 0x000000;
+      const mat = new THREE.MeshStandardMaterial({color:color, metalness:0.2, roughness:0.5});
+      const seg = new THREE.Mesh(segGeom, mat);
+      seg.rotation.x = Math.PI/2;
+      wheelGroup.add(seg);
+    }
+
+    // center cap
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.5,0.5,wheelThickness,32), new THREE.MeshStandardMaterial({color:0x333333}));
+    cap.rotation.x = Math.PI/2; wheelGroup.add(cap);
+
+    // stand
+    const stand = new THREE.Mesh(new THREE.BoxGeometry(0.2,3.5,0.2), new THREE.MeshStandardMaterial({color:0x444444}));
+    stand.position.set(0,-1.5,0); wheelGroup.add(stand);
+
+    wheelGroup.position.y = 0.4;
+    scene.add(wheelGroup);
+
+    // marker
+    const marker = new THREE.Mesh(new THREE.ConeGeometry(0.15,0.4,16), new THREE.MeshStandardMaterial({color:0xffff00}));
+    marker.position.set(0,wheelGroup.position.y + wheelThickness/2 + 0.21, wheelRadius+0.4);
+    marker.rotation.x = Math.PI; scene.add(marker);
+
+    // handle resize
+    window.addEventListener('resize', ()=>{
+      camera.aspect = container.clientWidth / container.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(container.clientWidth, container.clientHeight);
+    });
+
+    // --- Game logic ---
+    let balance = 1000;
+    const balanceEl = document.getElementById('balance');
+    const betInput = document.getElementById('bet-input');
+    const lastResult = document.getElementById('last-result');
+    const historyEl = document.getElementById('history');
+    const chips = document.querySelectorAll('.chip');
+
+    function updateBalance(){ balanceEl.textContent = balance; }
+    updateBalance();
+
+    chips.forEach(c=>{
+      c.addEventListener('click', ()=>{
+        chips.forEach(x=>x.classList.remove('selected'));
+        c.classList.add('selected');
+        betInput.value = parseInt(c.dataset.value,10);
+      });
+    });
+
+    function pushHistory(text){
+      const el = document.createElement('div'); el.textContent = text;
+      historyEl.prepend(el);
+      // keep max 50
+      while(historyEl.children.length>50) historyEl.removeChild(historyEl.lastChild);
+    }
+
+    function colorOfIndex(i){ return (i%2===0) ? 'Đỏ' : 'Đen'; }
+
+    // Determine winning index fairly: choose random index
+    function spinWheel(playerChoice, betAmount){
+      if(betAmount<=0 || betAmount>balance) return;
+      // disable buttons during spin
+      setButtonsDisabled(true);
+
+      // choose winning index randomly
+      const winningIndex = Math.floor(Math.random()*segments);
+      const segAngle = (Math.PI*2)/segments;
+      const currentRotation = wheelGroup.rotation.z;
+
+      // target rotation so that marker (at z positive) points to winningIndex
+      // marker lies at angle 0 (positive Z) in world; wheel's segment i sits rotated by i*segAngle.
+      // wheelGroup.rotation.z negative rotates segments clockwise; we compute target so that segment center aligns with marker
+
+      const target = - (winningIndex * segAngle) + (segAngle/2);
+      // add many full spins for effect
+      const extra = Math.PI * 8 + (Math.random()*Math.PI*2);
+      const finalRotation = target - extra; // spin direction
+
+      // animate rotation with easing
+      const duration = 4200 + Math.random()*800; // ms
+      const start = performance.now();
+      const startRot = currentRotation;
+
+      function animate(now){
+        const t = Math.min(1, (now-start)/duration);
+        // ease out cubic
+        const eased = 1 - Math.pow(1 - t, 3);
+        wheelGroup.rotation.z = startRot + (finalRotation - startRot) * eased;
+        if(t<1){ requestAnimationFrame(animate); }
+        else{ // finished
+          // normalize rotation
+          wheelGroup.rotation.z = finalRotation;
+          const color = colorOfIndex(winningIndex);
+          const won = (playerChoice === color);
+          if(won){ balance += betAmount; lastResult.textContent = `Kết quả: ${color} — Bạn thắng +${betAmount}₫`; }
+          else{ balance -= betAmount; lastResult.textContent = `Kết quả: ${color} — Bạn thua -${betAmount}₫`; }
+          updateBalance();
+          pushHistory(`${new Date().toLocaleTimeString()} — ${color} — ${won?('Win +'+betAmount):('Lose -'+betAmount)}`);
+          setButtonsDisabled(false);
+        }
+      }
+      requestAnimationFrame(animate);
+    }
+
+    function setButtonsDisabled(v){
+      document.getElementById('bet-red').disabled = v;
+      document.getElementById('bet-black').disabled = v;
+      chips.forEach(c=>c.style.pointerEvents = v ? 'none' : 'auto');
+    }
+
+    document.getElementById('bet-red').addEventListener('click', ()=>{
+      const bet = Math.floor(Math.max(1, Number(betInput.value)||0));
+      if(bet>balance){ alert('Số dư không đủ'); return; }
+      spinWheel('Đỏ', bet);
+    });
+    document.getElementById('bet-black').addEventListener('click', ()=>{
+      const bet = Math.floor(Math.max(1, Number(betInput.value)||0));
+      if(bet>balance){ alert('Số dư không đủ'); return; }
+      spinWheel('Đen', bet);
+    });
+
+    // --- Render loop ---
+    function render(){ requestAnimationFrame(render); renderer.render(scene, camera); }
+    render();
+
+  </script>
+</body>
+</html>
